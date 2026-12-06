@@ -1,5 +1,15 @@
 let html5QrCode = null;
 
+function carregarQrLib() {
+  if (window.Html5Qrcode) return Promise.resolve();
+  return new Promise((ok, falha) => {
+    const sc = document.createElement('script');
+    sc.src = 'https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js';
+    sc.onload = ok; sc.onerror = () => falha(new Error('Não foi possível carregar o leitor de código de barras'));
+    document.head.appendChild(sc);
+  });
+}
+
 window.iniciarScanner = async function() {
   console.log("=== INICIANDO SCANNER ===");
   
@@ -21,6 +31,7 @@ window.iniciarScanner = async function() {
   `;
   
   try {
+    await carregarQrLib();
     // Cria instância do Html5Qrcode
     html5QrCode = new Html5Qrcode("reader");
     
@@ -78,27 +89,15 @@ window.iniciarScanner = async function() {
     
   } catch (err) {
     console.error("❌ Erro ao iniciar câmera:", err);
-    alert("Erro ao acessar a câmera: " + err + "\n\nVerifique se:\n1. Você deu permissão para a câmera\n2. Está usando HTTPS ou localhost\n3. Nenhum outro app está usando a câmera");
     fecharScanner();
+    showMessage("Não foi possível abrir a câmera. Verifique a permissão, se o site está em HTTPS e se nenhum outro app está usando a câmera.", "error");
   }
 }
 
 function mostrarFeedbackSucesso(code) {
   const feedback = document.createElement('div');
-  feedback.style.position = 'fixed';
-  feedback.style.top = '50%';
-  feedback.style.left = '50%';
-  feedback.style.transform = 'translate(-50%, -50%)';
-  feedback.style.backgroundColor = 'rgba(0, 255, 0, 0.95)';
-  feedback.style.color = '#000';
-  feedback.style.padding = '30px 50px';
-  feedback.style.borderRadius = '15px';
-  feedback.style.fontSize = '28px';
-  feedback.style.fontWeight = 'bold';
-  feedback.style.zIndex = '99999';
-  feedback.style.boxShadow = '0 0 20px rgba(0,255,0,0.8)';
-  feedback.style.textAlign = 'center';
-  feedback.innerHTML = '✓ Código Lido!<br><span style="font-size: 20px;">' + code + '</span>';
+  feedback.className = 'scan-ok';
+  feedback.innerHTML = 'Código lido<small>' + String(code).replace(/[<>&]/g, '') + '</small>';
   
   document.body.appendChild(feedback);
   

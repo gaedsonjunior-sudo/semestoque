@@ -12,24 +12,29 @@ window.showTab = function(tabId) {
   document.querySelector(`.tab-btn[data-tab="${tabId}"]`).classList.add("active");
   document.getElementById(tabId).classList.add("active");
 
-  if (tabId === 'visualizar') {
+  if (tabId === 'visualizar' && !window.__listaCarregada) {
+    window.__listaCarregada = true;
     carregarDados();
   }
 }
 
 // ================== MODAL MENSAGEM ==================
+let msgTimer = null;
 window.showMessage = function(text, type) {
   const modal = document.getElementById("messageModal");
   const spinner = document.getElementById("modalSpinner");
   const icon = document.getElementById("modalStatusIcon");
-  const msg = document.getElementById("modalMessageText");
+  clearTimeout(msgTimer);
 
   spinner.style.display = type === "loading" ? "block" : "none";
-  icon.style.display = (type === "success" || type === "error") ? "block" : "none";
-  icon.textContent = type === "success" ? "✅" : type === "error" ? "❌" : "";
+  const comIcone = type === "success" || type === "error";
+  icon.style.display = comIcone ? "block" : "none";
+  icon.className = "msg-icon " + (type === "success" ? "ok" : "err");
+  icon.innerHTML = type === "success" ? '<i class="ic ic-check-circle" aria-hidden="true"></i>' : type === "error" ? '<i class="ic ic-x-circle" aria-hidden="true"></i>' : "";
 
-  msg.textContent = text;
+  document.getElementById("modalMessageText").textContent = text;
   modal.style.display = "flex";
+  if (type === "success") msgTimer = setTimeout(closeMessageModal, 2200);
 }
 
 window.closeMessageModal = function() {
@@ -47,7 +52,7 @@ window.closePasswordModal = function() {
 
 window.validatePassword = function() {
   const senha = document.getElementById("passwordInput").value;
-  const senhaCorreta = "admin123";
+  const senhaCorreta = CONFIG.SENHA_ADMIN;
 
   if (senha === senhaCorreta) {
     const acaoParaExecutar = acaoPendente;
@@ -139,7 +144,7 @@ window.excluirItem = async function(id) {
     if (error) throw error;
 
     showMessage("Item excluído com sucesso!", "success");
-    setTimeout(() => { carregarDados(); }, 1000);
+    carregarDados();
   } catch (err) {
     console.error("Erro ao excluir:", err);
     showMessage("Erro ao excluir item", "error");
@@ -158,184 +163,176 @@ window.marcarComoBaixado = async function(id) {
     if (error) throw error;
 
     showMessage("Item marcado como baixado!", "success");
-    setTimeout(() => { carregarDados(); }, 1000);
+    carregarDados();
   } catch (err) {
     console.error("Erro ao marcar:", err);
     showMessage("Erro ao marcar item", "error");
   }
 }
 
-// ================== PRODUTOS (LOOKUP) ==================
-window.carregarCacheProdutos = async function() {
-  // Busca paginada — Supabase limita 1000 por request
-  try {
-    window.cacheProdutos = {};
-    let from = 0;
-    const pageSize = 1000;
+// ================== LISTAGEM PAGINADA NO SERVIDOR ==================
+// Antes: baixava o catálogo inteiro de produtos + TODOS os lançamentos a cada abertura/ação.
+// Agora: só 25 linhas por vez; filtros no banco; descrição buscada apenas dos códigos da página.
+const PAGE_SIZE = 25;
+let paginaAtual = 1, totalRegistros = 0, reqSeq = 0;
 
-    while (true) {
-      const { data, error } = await supabase
-        .from("produtos")
-        .select("codigo_barras, descricao")
-        .range(from, from + pageSize - 1);
+function escHtml(str) {
+  if (str === null || str === undefined) return '';
+  return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+function debounce(fn, ms = 300) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
+const esc_like = v => v.replace(/[%_\\]/g, '\\$&');
 
-      if (error) { console.warn("⚠️ Produtos erro:", error.message); break; }
-      if (!data || data.length === 0) break;
+function montarQuery(select, opts) {
+  const fiscal = document.getElementById("filtroFiscal").value.trim();
+  const setor = document.getElementById("filtroSetor").value;
+  const codigo = document.getElementById("filtroCodigo").value.trim();
+  const ok = document.getElementById("filtroBaixaOk").checked;
+  const pend = document.getElementById("filtroPendente").checked;
 
-      data.forEach(p => {
-        window.cacheProdutos[String(p.codigo_barras).trim()] = p.descricao;
-      });
+  let q = supabase.from("transferencias").select(select, opts);
+  if (fiscal) q = q.ilike("fiscal", `%${esc_like(fiscal)}%`);
+  if (setor) q = q.eq("setor", setor);
+  if (codigo) q = q.ilike("codigo_barras", `%${esc_like(codigo)}%`);
+  if (ok && !pend) q = q.eq("baixa_ok", true);
+  if (pend && !ok) q = q.eq("baixa_ok", false);
+  return q;
+}
 
-      console.log(`  página ${from/pageSize + 1}: ${data.length} produtos`);
-      if (data.length < pageSize) break;
-      from += pageSize;
-    }
-
-    console.log("✅ Total no cache:", Object.keys(window.cacheProdutos).length);
-  } catch (err) {
-    console.warn("⚠️ Erro produtos:", err.message);
-  }
+async function carregarDescricoes(codigos) {
+  const faltam = [...new Set(codigos.map(c => String(c ?? '').trim()).filter(c => c && !(c in window.cacheProdutos)))];
+  if (!faltam.length) return;
+  const { data, error } = await supabase.from("produtos").select("codigo_barras, descricao").in("codigo_barras", faltam);
+  if (error) { console.warn("Produtos:", error.message); return; }
+  faltam.forEach(c => { window.cacheProdutos[c] = null; });
+  (data || []).forEach(p => { window.cacheProdutos[String(p.codigo_barras).trim()] = p.descricao; });
 }
 
 function getDescricaoProduto(codigo) {
-  if (!codigo) return null;
-  const key = String(codigo).trim();
-  return window.cacheProdutos[key] || null;
+  return codigo ? (window.cacheProdutos[String(codigo).trim()] || null) : null;
 }
 
-// ================== FILTROS ==================
-window.aplicarFiltros = function() {
-  const filtroFiscal = document.getElementById("filtroFiscal").value.toLowerCase().trim();
-  const filtroSetor = document.getElementById("filtroSetor").value;
-  const filtroCodigo = document.getElementById("filtroCodigo").value.toLowerCase().trim();
-  const filtroBaixaOk = document.getElementById("filtroBaixaOk").checked;
-  const filtroPendente = document.getElementById("filtroPendente").checked;
+window.aplicarFiltros = function() { paginaAtual = 1; carregarDados(); }
 
-  let dadosFiltrados = todosOsDados.filter(item => {
-    if (filtroFiscal && !item.fiscal.toLowerCase().includes(filtroFiscal)) return false;
-    if (filtroSetor && item.setor !== filtroSetor) return false;
-    if (filtroCodigo && !item.codigo_barras.toLowerCase().includes(filtroCodigo)) return false;
-    if (filtroBaixaOk && !item.baixa_ok) return false;
-    if (filtroPendente && item.baixa_ok) return false;
-    return true;
-  });
+window.irPagina = function(delta) { paginaAtual = Math.max(1, paginaAtual + delta); carregarDados(); }
 
-  renderizarTabela(dadosFiltrados);
-  atualizarSummary(dadosFiltrados);
+window.carregarDados = async function() {
+  const seq = ++reqSeq; // ignora respostas antigas se o usuário filtrar rápido
+  document.getElementById("visualizar").classList.add("is-loading");
+  try {
+    const from = (paginaAtual - 1) * PAGE_SIZE;
+    const { data, error, count } = await montarQuery("*", { count: "exact" })
+      .order("created_at", { ascending: false }).order("id").range(from, from + PAGE_SIZE - 1);
+    if (seq !== reqSeq) return;
+    if (error) throw error;
+
+    const ultima = Math.max(1, Math.ceil((count || 0) / PAGE_SIZE));
+    if (!data.length && paginaAtual > ultima) { paginaAtual = ultima; return carregarDados(); }
+
+    totalRegistros = count || 0;
+    await carregarDescricoes(data.map(d => d.codigo_barras));
+    if (seq !== reqSeq) return;
+    renderizarTabela(data);
+    atualizarPager();
+    atualizarSummary(seq);
+  } catch (err) {
+    if (seq !== reqSeq) return;
+    console.error(err);
+    showMessage("Erro ao carregar dados", "error");
+  } finally {
+    if (seq === reqSeq) document.getElementById("visualizar").classList.remove("is-loading");
+  }
 }
 
-// ================== SUMMARY BAR ==================
-function atualizarSummary(data) {
-  const bar = document.getElementById("summaryBar");
-  const countLabel = document.getElementById("countLabel");
-  if (!bar) return;
+function atualizarPager() {
+  const pager = document.getElementById("pager");
+  const ultima = Math.max(1, Math.ceil(totalRegistros / PAGE_SIZE));
+  pager.hidden = totalRegistros === 0;
+  const ini = (paginaAtual - 1) * PAGE_SIZE + 1;
+  document.getElementById("pagerInfo").textContent = `Exibindo ${ini}–${Math.min(paginaAtual * PAGE_SIZE, totalRegistros)} de ${totalRegistros}`;
+  document.getElementById("pagerPage").textContent = `Página ${paginaAtual} de ${ultima}`;
+  document.getElementById("pgPrev").disabled = paginaAtual <= 1;
+  document.getElementById("pgNext").disabled = paginaAtual >= ultima;
+}
 
-  const total = data.length;
-  const baixados = data.filter(i => i.baixa_ok).length;
-  const pendentes = total - baixados;
-  const qtdTotal = data.reduce((acc, i) => acc + (parseFloat(i.quantidade) || 0), 0);
-
-  countLabel.textContent = `${total} registro${total !== 1 ? 's' : ''}`;
-
-  bar.innerHTML = `
+const fmtQtd = n => n.toLocaleString('pt-BR', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
+function pillsHTML(total, baixados, qtd) {
+  const pend = baixados === null ? '…' : total - baixados;
+  return `
     <div class="summary-pill">Total <span>${total}</span></div>
-    <div class="summary-pill">✅ Baixados <span>${baixados}</span></div>
-    <div class="summary-pill">⏳ Pendentes <span>${pendentes}</span></div>
-    <div class="summary-pill">📦 Qtd. Total <span>${qtdTotal.toLocaleString('pt-BR', { minimumFractionDigits: 3, maximumFractionDigits: 3 })}</span></div>
-  `;
+    <div class="summary-pill"><i class="ic ic-check-circle" aria-hidden="true"></i> Baixados <span>${baixados ?? '…'}</span></div>
+    <div class="summary-pill"><i class="ic ic-clock" aria-hidden="true"></i> Pendentes <span>${pend}</span></div>
+    <div class="summary-pill"><i class="ic ic-sigma" aria-hidden="true"></i> Qtd. total <span>${qtd === null ? '…' : qtd === undefined ? '—' : fmtQtd(qtd)}</span></div>`;
 }
 
-// ================== RENDERIZAR TABELA ==================
+// Totais do filtro inteiro (não só da página) calculados no banco, em paralelo
+async function atualizarSummary(seq) {
+  const bar = document.getElementById("summaryBar");
+  document.getElementById("countLabel").textContent = `${totalRegistros} registro${totalRegistros !== 1 ? 's' : ''}`;
+  bar.innerHTML = pillsHTML(totalRegistros, null, null);
+  try {
+    const paginas = Math.ceil(totalRegistros / 1000);
+    const [baixados, ...somas] = await Promise.all([
+      montarQuery("id", { count: "exact", head: true }).eq("baixa_ok", true).then(r => r.count || 0),
+      ...(paginas <= 20 ? Array.from({ length: paginas }, (_, i) =>
+        montarQuery("quantidade").order("id").range(i * 1000, i * 1000 + 999).then(r => (r.data || []))) : [])
+    ]);
+    if (seq !== reqSeq) return;
+    const qtd = paginas <= 20 ? somas.flat().reduce((a, i) => a + (parseFloat(i.quantidade) || 0), 0) : undefined;
+    bar.innerHTML = pillsHTML(totalRegistros, baixados, qtd);
+  } catch (e) { console.warn("Resumo:", e.message); }
+}
+
 window.renderizarTabela = function(data) {
   const tbody = document.getElementById("dataTableBody");
-  tbody.innerHTML = "";
-
   if (data.length === 0) {
-    tbody.innerHTML = `
-      <tr>
-        <td colspan="9">
-          <div class="empty-state">
-            <div class="empty-state-icon">🔍</div>
-            <div class="empty-state-text">Nenhum registro encontrado com esses filtros</div>
-          </div>
-        </td>
-      </tr>`;
+    tbody.innerHTML = `<tr><td colspan="9"><div class="empty-state"><div class="empty-state-icon"><i class="ic ic-search" aria-hidden="true"></i></div><div class="empty-state-text">Nenhum registro encontrado com esses filtros</div></div></td></tr>`;
     return;
   }
-
-  data.forEach(item => {
-    const tr = document.createElement('tr');
+  tbody.innerHTML = data.map(item => {
     const descricao = getDescricaoProduto(item.codigo_barras);
     const setorExibir = item.setor_outros_descricao ? item.setor_outros_descricao : item.setor;
-
-    tr.innerHTML = `
-      <td>${escHtml(item.fiscal)}</td>
-      <td>${escHtml(setorExibir)}</td>
-      <td class="td-mono">${escHtml(item.codigo_barras)}</td>
-      <td class="td-desc ${descricao ? '' : 'nao-cadastrado'}"
-          title="${descricao || 'Produto não cadastrado'}">
-        ${descricao ? escHtml(descricao) : 'Produto não cadastrado'}
-      </td>
-      <td>${item.quantidade}</td>
-      <td><a class="photo-link" href="${escHtml(item.foto_url)}" target="_blank" title="Ver foto">📷</a></td>
-      <td>
-        <span class="badge ${item.baixa_ok ? 'badge-ok' : 'badge-pendente'}">
-          ${item.baixa_ok ? 'Baixado' : 'Pendente'}
-        </span>
-      </td>
-      <td class="td-mono" style="font-size:12px;">${new Date(item.created_at).toLocaleString('pt-BR')}</td>
-      <td>
-        <div class="actions">
-          <button class="btn-action btn-action-edit" onclick="solicitarSenhaParaAcao('editar', '${item.id}')">✏️ Editar</button>
-          <button class="btn-action btn-action-del" onclick="solicitarSenhaParaAcao('excluir', '${item.id}')">🗑️</button>
-          ${!item.baixa_ok ? `<button class="btn-action btn-action-baixar" onclick="solicitarSenhaParaAcao('baixar', '${item.id}')">✓ Baixar</button>` : ''}
-        </div>
-      </td>
-    `;
-
-    tbody.appendChild(tr);
-  });
+    const id = escHtml(item.id);
+    return `
+      <tr>
+        <td>${escHtml(item.fiscal)}</td>
+        <td>${escHtml(setorExibir)}</td>
+        <td class="td-mono">${escHtml(item.codigo_barras)}</td>
+        <td class="td-desc ${descricao ? '' : 'nao-cadastrado'}" title="${escHtml(descricao || 'Produto não cadastrado')}">${descricao ? escHtml(descricao) : 'Produto não cadastrado'}</td>
+        <td>${escHtml(item.quantidade)}</td>
+        <td><a class="photo-link" href="${escHtml(item.foto_url)}" target="_blank" rel="noopener" title="Ver foto" aria-label="Ver foto"><i class="ic ic-camera" aria-hidden="true"></i></a></td>
+        <td><span class="badge ${item.baixa_ok ? 'badge-ok' : 'badge-pendente'}">${item.baixa_ok ? 'Baixado' : 'Pendente'}</span></td>
+        <td class="td-mono" style="font-size:12px;">${new Date(item.created_at).toLocaleString('pt-BR')}</td>
+        <td><div class="actions">
+          <button class="btn-action" onclick="solicitarSenhaParaAcao('editar', '${id}')"><i class="ic ic-pencil" aria-hidden="true"></i> Editar</button>
+          <button class="btn-action btn-action-del" onclick="solicitarSenhaParaAcao('excluir', '${id}')" aria-label="Excluir"><i class="ic ic-trash" aria-hidden="true"></i></button>
+          ${!item.baixa_ok ? `<button class="btn-action btn-action-baixar" onclick="solicitarSenhaParaAcao('baixar', '${id}')"><i class="ic ic-check" aria-hidden="true"></i> Baixar</button>` : ''}
+        </div></td>
+      </tr>`;
+  }).join('');
 }
 
-function escHtml(str) {
-  if (!str) return '';
-  return String(str)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
-// ================== CARREGAR DADOS ==================
-window.carregarDados = async function() {
-  showMessage("Carregando dados...", "loading");
-
-  // Garante cache de produtos atualizado
-  await carregarCacheProdutos();
-
-  const { data, error } = await supabase
-    .from("transferencias")
-    .select("*")
-    .order("created_at", { ascending: false });
-
-  if (error) {
-    showMessage("Erro ao carregar dados", "error");
-    return;
-  }
-
-  todosOsDados = data;
-  aplicarFiltros();
-  closeMessageModal();
+// Fotos de celular têm 3–8 MB; reduz para no máx. 1600px (legível p/ código de barras)
+async function comprimirImagem(file, max = 1600, qualidade = 0.8) {
+  if (!file.type.startsWith('image/')) return file;
+  try {
+    const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
+    const esc = Math.min(1, max / Math.max(bmp.width, bmp.height));
+    const c = document.createElement('canvas');
+    c.width = Math.round(bmp.width * esc); c.height = Math.round(bmp.height * esc);
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', qualidade));
+    if (!blob || blob.size >= file.size) return file;
+    return new File([blob], file.name.replace(/\.[^.]+$/, '') + '.jpg', { type: 'image/jpeg' });
+  } catch (e) { return file; }
 }
 
 // ================== ENVIO DE E-MAIL ==================
 async function enviarEmailCadastro(registro) {
   try {
-    const SUPABASE_URL = "https://ssziasopmhpszlztmbio.supabase.co";
-    const ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InNzemlhc29wbWhwc3psenRtYmlvIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Njk0NDk0MDksImV4cCI6MjA4NTAyNTQwOX0.FqoNDC-XeWbgG-jkns6rk5z2_-OpWuefQ5esQid0FK8";
     const res = await fetch(`${SUPABASE_URL}/functions/v1/enviar-email-transferencias`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", "Authorization": `Bearer ${ANON_KEY}` },
+      headers: { "Content-Type": "application/json", "Authorization": `Bearer ${SUPABASE_ANON_KEY}` },
       body: JSON.stringify({ registro })
     });
     const json = await res.json();
@@ -374,7 +371,7 @@ document.addEventListener('DOMContentLoaded', () => {
     preview.style.display = "block";
 
     const status = document.getElementById("fotoStatus");
-    if (status) status.textContent = "✅ " + file.name;
+    if (status) status.textContent = "Foto selecionada: " + file.name;
   }
 
   document.getElementById("fotoCamera").addEventListener("change", (e) => {
@@ -394,9 +391,9 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   // Filtros
-  document.getElementById("filtroFiscal").addEventListener("input", aplicarFiltros);
+  document.getElementById("filtroFiscal").addEventListener("input", debounce(aplicarFiltros));
   document.getElementById("filtroSetor").addEventListener("change", aplicarFiltros);
-  document.getElementById("filtroCodigo").addEventListener("input", aplicarFiltros);
+  document.getElementById("filtroCodigo").addEventListener("input", debounce(aplicarFiltros));
   document.getElementById("filtroBaixaOk").addEventListener("change", aplicarFiltros);
   document.getElementById("filtroPendente").addEventListener("change", aplicarFiltros);
 
@@ -428,8 +425,10 @@ document.addEventListener('DOMContentLoaded', () => {
       const setorFinal = setorBase === "Outros" ? outrosDescricao : setorBase;
 
       // Upload foto
-      const fileName = `${Date.now()}_${foto.name}`;
-      const { error: uploadError } = await supabase.storage.from("transferencias").upload(fileName, foto);
+      const fotoLeve = await comprimirImagem(foto);
+      const nomeSeguro = fotoLeve.name.replace(/[^\w.-]/g, '_');
+      const fileName = `${Date.now()}_${nomeSeguro}`;
+      const { error: uploadError } = await supabase.storage.from("transferencias").upload(fileName, fotoLeve, { contentType: fotoLeve.type });
       if (uploadError) throw uploadError;
 
       const { data: imageData } = supabase.storage.from("transferencias").getPublicUrl(fileName);
@@ -494,7 +493,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
       showMessage("Item atualizado com sucesso!", "success");
       closeEditModal();
-      setTimeout(() => { carregarDados(); }, 1000);
+      carregarDados();
     } catch (err) {
       console.error(err);
       showMessage(err.message, "error");
