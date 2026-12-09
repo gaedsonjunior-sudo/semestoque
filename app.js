@@ -1,4 +1,48 @@
 
+/* Toast (sucesso/info, some sozinho) e Snackbar (erro com acao) */
+let toastTimer = null;
+function showToast(message, type = 'success') {
+  let el = document.getElementById('appToast');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'appToast';
+    el.setAttribute('role', 'status');
+    document.body.appendChild(el);
+  }
+  clearTimeout(toastTimer);
+  el.className = 'app-toast show';
+  el.dataset.type = type;
+  el.innerHTML = '';
+  const span = document.createElement('span');
+  span.textContent = message;
+  el.appendChild(span);
+  el.onclick = () => el.classList.remove('show');
+  toastTimer = setTimeout(() => el.classList.remove('show'), 3500);
+}
+function showSnackbar(message, actionLabel, onAction) {
+  let el = document.getElementById('appToast');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'appToast';
+    el.setAttribute('role', 'alert');
+    document.body.appendChild(el);
+  }
+  clearTimeout(toastTimer);
+  el.className = 'app-toast show';
+  el.dataset.type = 'error';
+  el.innerHTML = '';
+  const span = document.createElement('span');
+  span.textContent = message;
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'app-toast-action';
+  btn.textContent = actionLabel;
+  btn.onclick = () => { el.classList.remove('show'); if (onAction) onAction(); };
+  el.append(span, btn);
+  el.onclick = null;
+  toastTimer = setTimeout(() => el.classList.remove('show'), 8000);
+}
+
 /* ===== Loading em botoes + modal de avisos (padrao visual do sistema) ===== */
 function setBtnLoading(btn, label, iconOnly) {
   if (!btn) return () => {};
@@ -68,6 +112,8 @@ window.showTab = function(tabId) {
 // ================== MODAL MENSAGEM ==================
 let msgTimer = null;
 window.showMessage = function(text, type) {
+  if (type === 'success') { showToast(text, 'success'); return; }
+  if (type === 'loading') { showToast(text, 'info'); return; }
   const modal = document.getElementById("messageModal");
   const spinner = document.getElementById("modalSpinner");
   const icon = document.getElementById("modalStatusIcon");
@@ -294,7 +340,7 @@ async function carregarDadosInterno() {
   } catch (err) {
     if (seq !== reqSeq) return;
     console.error(err);
-    showMessage("Erro ao carregar dados", "error");
+    showSnackbar("Erro ao carregar dados.", "Tentar novamente", () => carregarDados());
   } finally {
     if (seq === reqSeq) document.getElementById("visualizar").classList.remove("is-loading");
   }
