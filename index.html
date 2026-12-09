@@ -92,7 +92,7 @@
               <label for="codigoBarras">Código de Barras *</label>
               <div class="barcode-row">
                 <input class="form-control" id="codigoBarras" inputmode="numeric" name="codigoBarras" placeholder="Digite ou escaneie" pattern="[0-9]*" required type="text"/>
-                <button type="button" class="btn-scan" onclick="iniciarScanner()" title="Escanear código de barras" aria-label="Escanear código de barras"><i class="ic ic-camera" aria-hidden="true"></i></button>
+                <button type="button" class="btn-scan" onclick="iniciarScanner(this)" title="Escanear código de barras" aria-label="Escanear código de barras"><i class="ic ic-camera" aria-hidden="true"></i></button>
               </div>
             </div>
 
@@ -172,7 +172,7 @@
         <div class="summary-bar" id="summaryBar" aria-live="polite"></div>
         <div class="toolbar-r">
           <span id="countLabel"></span>
-          <button class="btn btn-outline btn-sm" onclick="carregarDados()"><i class="ic ic-refresh" aria-hidden="true"></i> Atualizar</button>
+          <button class="btn btn-outline btn-sm" onclick="carregarDados(this)"><i class="ic ic-refresh" aria-hidden="true"></i> Atualizar</button>
         </div>
       </div>
 
@@ -207,9 +207,9 @@
       <div class="pager" id="pager" hidden>
         <span id="pagerInfo"></span>
         <div class="pager-btns">
-          <button class="btn btn-outline btn-sm" id="pgPrev" onclick="irPagina(-1)"><i class="ic ic-chevron-left" aria-hidden="true"></i> Anterior</button>
+          <button class="btn btn-outline btn-sm" id="pgPrev" onclick="irPagina(-1, this)"><i class="ic ic-chevron-left" aria-hidden="true"></i> Anterior</button>
           <span id="pagerPage"></span>
-          <button class="btn btn-outline btn-sm" id="pgNext" onclick="irPagina(1)">Próxima <i class="ic ic-chevron-right" aria-hidden="true"></i></button>
+          <button class="btn btn-outline btn-sm" id="pgNext" onclick="irPagina(1, this)">Próxima <i class="ic ic-chevron-right" aria-hidden="true"></i></button>
         </div>
       </div>
     </div>
@@ -228,7 +228,7 @@
       <label for="passwordInput">Senha de administrador</label>
       <input class="form-control" id="passwordInput" placeholder="Digite a senha" type="password"/>
     </div>
-    <button class="btn btn-primary" onclick="validatePassword()">Confirmar</button>
+    <button class="btn btn-primary" onclick="validatePassword(this)">Confirmar</button>
   </div>
 </div>
 
@@ -309,7 +309,7 @@
 <!-- Scanner Modal -->
 <div id="scannerModal">
   <div id="scannerVideo"></div>
-  <button class="scanner-close-btn" onclick="fecharScanner()">Fechar scanner</button>
+  <button class="scanner-close-btn" onclick="fecharScanner(this)">Fechar scanner</button>
 </div>
 
 <!-- Scripts -->

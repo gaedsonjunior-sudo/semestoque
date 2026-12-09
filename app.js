@@ -1,5 +1,52 @@
+
+/* ===== Loading em botoes + modal de avisos (padrao visual do sistema) ===== */
+function setBtnLoading(btn, label, iconOnly) {
+  if (!btn) return () => {};
+  const original = btn.innerHTML;
+  btn.disabled = true;
+  btn.classList.add('btn-loading');
+  if (iconOnly) btn.classList.add('btn-loading-icon');
+  if (label) btn.textContent = label;
+  return () => {
+    btn.disabled = false;
+    btn.classList.remove('btn-loading', 'btn-loading-icon');
+    btn.innerHTML = original;
+  };
+}
+async function withBtnLoading(btn, label, fn, iconOnly) {
+  if (btn && btn.disabled) return;
+  const done = setBtnLoading(btn, label, iconOnly);
+  try { return await fn(); } finally { done(); }
+}
+function showAlertModal(message, title = 'Aviso', type = 'info') {
+  return new Promise(resolve => {
+    let overlay = document.getElementById('appAlertModal');
+    if (!overlay) {
+      overlay = document.createElement('div');
+      overlay.id = 'appAlertModal';
+      overlay.className = 'app-alert-overlay';
+      overlay.innerHTML = `<div class="app-alert-card" role="alertdialog" aria-modal="true">
+        <h3 class="app-alert-title"></h3>
+        <p class="app-alert-message"></p>
+        <div class="app-alert-actions"><button type="button" class="btn btn-primary app-alert-ok">OK</button></div>
+      </div>`;
+      document.body.appendChild(overlay);
+    }
+    overlay.querySelector('.app-alert-card').dataset.type = type;
+    overlay.querySelector('.app-alert-title').textContent = title;
+    overlay.querySelector('.app-alert-message').textContent = message;
+    overlay.classList.add('show');
+    const ok = overlay.querySelector('.app-alert-ok');
+    const close = () => { overlay.classList.remove('show'); resolve(true); };
+    ok.onclick = close;
+    overlay.onclick = e => { if (e.target === overlay) close(); };
+    ok.focus();
+  });
+}
+
 // ================== VARIÁVEIS GLOBAIS ==================
 let acaoPendente = null;
+let acaoBtnPendente = null;
 let itemIdPendente = null;
 let todosOsDados = [];
 window.cacheProdutos = {}; // cache global
@@ -50,7 +97,8 @@ window.closePasswordModal = function() {
   itemIdPendente = null;
 }
 
-window.validatePassword = function() {
+window.validatePassword = function(btn) {
+  if (btn && btn.disabled) return;
   const senha = document.getElementById("passwordInput").value;
   const senhaCorreta = CONFIG.SENHA_ADMIN;
 
@@ -58,23 +106,25 @@ window.validatePassword = function() {
     const acaoParaExecutar = acaoPendente;
     const idParaExecutar = itemIdPendente;
 
+    const btnAcao = acaoBtnPendente;
     closePasswordModal();
 
     if (acaoParaExecutar === 'editar') {
-      window.abrirModalEdicao(idParaExecutar);
+      window.abrirModalEdicao(idParaExecutar, btnAcao);
     } else if (acaoParaExecutar === 'excluir') {
-      window.excluirItem(idParaExecutar);
+      window.excluirItem(idParaExecutar, btnAcao);
     } else if (acaoParaExecutar === 'baixar') {
-      window.marcarComoBaixado(idParaExecutar);
+      window.marcarComoBaixado(idParaExecutar, btnAcao);
     }
   } else {
     showMessage("Senha incorreta!", "error");
   }
 }
 
-window.solicitarSenhaParaAcao = function(acao, id) {
+window.solicitarSenhaParaAcao = function(acao, id, btn) {
   acaoPendente = acao;
   itemIdPendente = id;
+  acaoBtnPendente = btn || null;
 
   const modal = document.getElementById("passwordModal");
   modal.classList.add("show");
@@ -94,7 +144,8 @@ window.closeEditModal = function() {
   itemIdPendente = null;
 }
 
-window.abrirModalEdicao = async function(id) {
+window.abrirModalEdicao = async function(id, btn) {
+  const done = setBtnLoading(btn, 'Abrindo...');
   try {
     const { data, error } = await supabase
       .from("transferencias")
@@ -128,12 +179,12 @@ window.abrirModalEdicao = async function(id) {
   } catch (err) {
     console.error("Erro ao carregar dados:", err);
     showMessage("Erro ao carregar dados para edição", "error");
-  }
+  } finally { done(); }
 }
 
 // ================== AÇÕES DOS BOTÕES ==================
-window.excluirItem = async function(id) {
-  showMessage("Excluindo item...", "loading");
+window.excluirItem = async function(id, btn) {
+  const done = setBtnLoading(btn, 'Excluindo...');
 
   try {
     const { error } = await supabase
@@ -148,11 +199,11 @@ window.excluirItem = async function(id) {
   } catch (err) {
     console.error("Erro ao excluir:", err);
     showMessage("Erro ao excluir item", "error");
-  }
+  } finally { done(); }
 }
 
-window.marcarComoBaixado = async function(id) {
-  showMessage("Marcando como baixado...", "loading");
+window.marcarComoBaixado = async function(id, btn) {
+  const done = setBtnLoading(btn, 'Baixando...');
 
   try {
     const { error } = await supabase
@@ -167,7 +218,7 @@ window.marcarComoBaixado = async function(id) {
   } catch (err) {
     console.error("Erro ao marcar:", err);
     showMessage("Erro ao marcar item", "error");
-  }
+  } finally { done(); }
 }
 
 // ================== LISTAGEM PAGINADA NO SERVIDOR ==================
@@ -214,9 +265,14 @@ function getDescricaoProduto(codigo) {
 
 window.aplicarFiltros = function() { paginaAtual = 1; carregarDados(); }
 
-window.irPagina = function(delta) { paginaAtual = Math.max(1, paginaAtual + delta); carregarDados(); }
+window.irPagina = function(delta, btn) { paginaAtual = Math.max(1, paginaAtual + delta); carregarDados(btn, 'Carregando...'); }
 
-window.carregarDados = async function() {
+window.carregarDados = async function(btn, label) {
+  if (btn && btn.disabled) return;
+  const done = setBtnLoading(btn, label || 'Atualizando...');
+  try { await carregarDadosInterno(); } finally { done(); }
+}
+async function carregarDadosInterno() {
   const seq = ++reqSeq; // ignora respostas antigas se o usuário filtrar rápido
   document.getElementById("visualizar").classList.add("is-loading");
   try {
@@ -227,7 +283,7 @@ window.carregarDados = async function() {
     if (error) throw error;
 
     const ultima = Math.max(1, Math.ceil((count || 0) / PAGE_SIZE));
-    if (!data.length && paginaAtual > ultima) { paginaAtual = ultima; return carregarDados(); }
+    if (!data.length && paginaAtual > ultima) { paginaAtual = ultima; return carregarDadosInterno(); }
 
     totalRegistros = count || 0;
     await carregarDescricoes(data.map(d => d.codigo_barras));
@@ -304,9 +360,9 @@ window.renderizarTabela = function(data) {
         <td><span class="badge ${item.baixa_ok ? 'badge-ok' : 'badge-pendente'}">${item.baixa_ok ? 'Baixado' : 'Pendente'}</span></td>
         <td class="td-mono" style="font-size:12px;">${new Date(item.created_at).toLocaleString('pt-BR')}</td>
         <td><div class="actions">
-          <button class="btn-action" onclick="solicitarSenhaParaAcao('editar', '${id}')"><i class="ic ic-pencil" aria-hidden="true"></i> Editar</button>
-          <button class="btn-action btn-action-del" onclick="solicitarSenhaParaAcao('excluir', '${id}')" aria-label="Excluir"><i class="ic ic-trash" aria-hidden="true"></i></button>
-          ${!item.baixa_ok ? `<button class="btn-action btn-action-baixar" onclick="solicitarSenhaParaAcao('baixar', '${id}')"><i class="ic ic-check" aria-hidden="true"></i> Baixar</button>` : ''}
+          <button class="btn-action" onclick="solicitarSenhaParaAcao('editar', '${id}', this)"><i class="ic ic-pencil" aria-hidden="true"></i> Editar</button>
+          <button class="btn-action btn-action-del" onclick="solicitarSenhaParaAcao('excluir', '${id}', this)" aria-label="Excluir"><i class="ic ic-trash" aria-hidden="true"></i></button>
+          ${!item.baixa_ok ? `<button class="btn-action btn-action-baixar" onclick="solicitarSenhaParaAcao('baixar', '${id}', this)"><i class="ic ic-check" aria-hidden="true"></i> Baixar</button>` : ''}
         </div></td>
       </tr>`;
   }).join('');
@@ -400,7 +456,9 @@ document.addEventListener('DOMContentLoaded', () => {
   // ===== FORMULÁRIO CADASTRO =====
   document.getElementById("transferForm").addEventListener("submit", async (e) => {
     e.preventDefault();
-    showMessage("Enviando...", "loading");
+    const submitBtn = document.getElementById("submitBtn");
+    if (submitBtn.disabled) return;
+    const doneSubmit = setBtnLoading(submitBtn, 'Enviando...');
 
     try {
       const fiscal = document.getElementById("fiscal").value.trim();
@@ -459,13 +517,15 @@ document.addEventListener('DOMContentLoaded', () => {
     } catch (err) {
       console.error(err);
       showMessage(err.message, "error");
-    }
+    } finally { doneSubmit(); }
   });
 
   // ===== FORMULÁRIO EDIÇÃO =====
   document.getElementById("editForm").addEventListener("submit", async (e) => {
     e.preventDefault();
-    showMessage("Salvando alterações...", "loading");
+    const editBtn = e.target.querySelector('button[type="submit"]');
+    if (editBtn.disabled) return;
+    const doneEdit = setBtnLoading(editBtn, 'Salvando...');
 
     try {
       const fiscal = document.getElementById("editFiscal").value.trim();
@@ -497,6 +557,6 @@ document.addEventListener('DOMContentLoaded', () => {
     } catch (err) {
       console.error(err);
       showMessage(err.message, "error");
-    }
+    } finally { doneEdit(); }
   });
 });

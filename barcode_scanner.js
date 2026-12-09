@@ -10,7 +10,9 @@ function carregarQrLib() {
   });
 }
 
-window.iniciarScanner = async function() {
+window.iniciarScanner = async function(btn) {
+  if (btn && btn.disabled) return;
+  const doneScan = setBtnLoading(btn, null, true);
   console.log("=== INICIANDO SCANNER ===");
   
   const modal = document.getElementById("scannerModal");
@@ -86,8 +88,10 @@ window.iniciarScanner = async function() {
     );
     
     console.log("✅ Scanner iniciado com sucesso!");
+    doneScan();
     
   } catch (err) {
+    doneScan();
     console.error("❌ Erro ao iniciar câmera:", err);
     fecharScanner();
     showMessage("Não foi possível abrir a câmera. Verifique a permissão, se o site está em HTTPS e se nenhum outro app está usando a câmera.", "error");
@@ -108,7 +112,8 @@ function mostrarFeedbackSucesso(code) {
   }, 1000);
 }
 
-window.fecharScanner = async function() {
+window.fecharScanner = async function(btn) {
+  const doneClose = setBtnLoading(btn, 'Fechando...');
   console.log("=== FECHANDO SCANNER ===");
   
   const modal = document.getElementById("scannerModal");
@@ -131,6 +136,7 @@ window.fecharScanner = async function() {
   }
   
   modal.style.display = "none";
+  doneClose();
 }
 
 // Fechar scanner ao pressionar ESC
