@@ -228,17 +228,58 @@ window.abrirModalEdicao = async function(id, btn) {
   } finally { done(); }
 }
 
+// ================== FOTOS NO STORAGE ==================
+// O bucket é "transferencias" e a foto_url guardada é a URL pública:
+// https://<projeto>.supabase.co/storage/v1/object/public/transferencias/<arquivo>
+// Para apagar, o Storage precisa só do caminho dentro do bucket (<arquivo>).
+const BUCKET_FOTOS = "transferencias";
+function caminhoFotoDoStorage(fotoUrl) {
+  if (!fotoUrl) return null;
+  const url = String(fotoUrl);
+  const marcador = `/object/public/${BUCKET_FOTOS}/`;
+  const i = url.indexOf(marcador);
+  if (i >= 0) return decodeURIComponent(url.slice(i + marcador.length).split("?")[0]) || null;
+  // Se já vier só o nome do arquivo, ele mesmo é o caminho.
+  const u = url.trim();
+  if (u && !u.startsWith("http")) return u.split("?")[0];
+  return null;
+}
+async function excluirFotoDoStorage(fotoUrl) {
+  const caminho = caminhoFotoDoStorage(fotoUrl);
+  if (!caminho) return { apagada: false, motivo: "sem-foto" };
+  const { error } = await supabase.storage.from(BUCKET_FOTOS).remove([caminho]);
+  if (error) {
+    // Arquivo já não existe: não é erro, a foto já está fora do Storage.
+    if (/not found|não encontrado|does not exist/i.test(error.message || "")) return { apagada: true, motivo: "ja-apagada" };
+    return { apagada: false, motivo: error.message || "erro-storage" };
+  }
+  return { apagada: true, motivo: "ok" };
+}
+
 // ================== AÇÕES DOS BOTÕES ==================
 window.excluirItem = async function(id, btn) {
   const done = setBtnLoading(btn, 'Excluindo...');
 
   try {
+    let fotoUrl = null;
+    try {
+      const { data } = await supabase.from("transferencias").select("foto_url").eq("id", id).single();
+      fotoUrl = data ? data.foto_url : null;
+    } catch (e) { console.warn("Foto do item:", e.message); }
+
     const { error } = await supabase
       .from("transferencias")
       .delete()
       .eq("id", id);
 
     if (error) throw error;
+
+    // Apaga a foto do Storage para não deixar arquivo órfão ocupando espaço.
+    // Se falhar aqui, o item já foi excluído; só registra o aviso.
+    if (fotoUrl) {
+      const r = await excluirFotoDoStorage(fotoUrl);
+      if (!r.apagada) console.warn("Foto não apagada do Storage:", r.motivo);
+    }
 
     showMessage("Item excluído com sucesso!", "success");
     carregarDados();
@@ -252,18 +293,34 @@ window.marcarComoBaixado = async function(id, btn) {
   const done = setBtnLoading(btn, 'Baixando...');
 
   try {
+    const { data, error: erroBusca } = await supabase
+      .from("transferencias")
+      .select("foto_url")
+      .eq("id", id)
+      .single();
+    if (erroBusca) throw erroBusca;
+
+    // Apaga a foto do Storage antes de marcar: depois da baixa ela não é
+    // mais necessária, e assim não vira arquivo órfão sem referência.
+    // Se não conseguir apagar, não marca como baixado, para a foto não
+    // sumir do cadastro sem sair do Storage (rode storage-fotos.sql).
+    if (data && data.foto_url) {
+      const r = await excluirFotoDoStorage(data.foto_url);
+      if (!r.apagada) throw new Error("Não foi possível apagar a foto do Storage. Rode o SQL storage-fotos.sql no Supabase e tente de novo.");
+    }
+
     const { error } = await supabase
       .from("transferencias")
-      .update({ baixa_ok: true })
+      .update({ baixa_ok: true, foto_url: null })
       .eq("id", id);
 
     if (error) throw error;
 
-    showMessage("Item marcado como baixado!", "success");
+    showMessage("Item baixado e foto apagada!", "success");
     carregarDados();
   } catch (err) {
     console.error("Erro ao marcar:", err);
-    showMessage("Erro ao marcar item", "error");
+    showMessage(err.message || "Erro ao marcar item", "error");
   } finally { done(); }
 }
 
@@ -402,7 +459,7 @@ window.renderizarTabela = function(data) {
         <td class="td-mono">${escHtml(item.codigo_barras)}</td>
         <td class="td-desc ${descricao ? '' : 'nao-cadastrado'}" title="${escHtml(descricao || 'Produto não cadastrado')}">${descricao ? escHtml(descricao) : 'Produto não cadastrado'}</td>
         <td>${escHtml(item.quantidade)}</td>
-        <td><a class="photo-link" href="${escHtml(item.foto_url)}" target="_blank" rel="noopener" title="Ver foto" aria-label="Ver foto"><i class="ic ic-camera" aria-hidden="true"></i></a></td>
+        <td>${item.foto_url ? `<a class="photo-link" href="${escHtml(item.foto_url)}" target="_blank" rel="noopener" title="Ver foto" aria-label="Ver foto"><i class="ic ic-camera" aria-hidden="true"></i></a>` : '<span class="foto-apagada" title="Foto apagada após a baixa">—</span>'}</td>
         <td><span class="badge ${item.baixa_ok ? 'badge-ok' : 'badge-pendente'}">${item.baixa_ok ? 'Baixado' : 'Pendente'}</span></td>
         <td class="td-mono" style="font-size:12px;">${new Date(item.created_at).toLocaleString('pt-BR')}</td>
         <td><div class="actions">
@@ -414,8 +471,10 @@ window.renderizarTabela = function(data) {
   }).join('');
 }
 
-// Fotos de celular têm 3–8 MB; reduz para no máx. 1600px (legível p/ código de barras)
-async function comprimirImagem(file, max = 1600, qualidade = 0.8) {
+// Fotos de celular têm 3–8 MB; reduz para no máx. 1200px e qualidade 0.72
+// (antes: 1600px / 0.8). O código de barras continua legível e o arquivo
+// cai para algo em torno de 120–250 KB, em vez de 400–800 KB.
+async function comprimirImagem(file, max = 1200, qualidade = 0.72) {
   if (!file.type.startsWith('image/')) return file;
   try {
     const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
